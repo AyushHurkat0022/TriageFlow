@@ -1,0 +1,20 @@
+spring:
+  application:
+    name: ticket-service
+  profiles:
+    active: ${SPRING_PROFILES_ACTIVE:dev}
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: validate
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+
+triageflow:
+  sla:
+    standard-hours: 24
+    enterprise-hours: 4
