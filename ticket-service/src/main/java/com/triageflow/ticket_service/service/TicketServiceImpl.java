@@ -6,9 +6,12 @@ import com.triageflow.ticket_service.domain.TicketPriority;
 import com.triageflow.ticket_service.domain.TicketStatus;
 import com.triageflow.ticket_service.dto.CreateTicketRequest;
 import com.triageflow.ticket_service.dto.TicketResponse;
+import com.triageflow.ticket_service.exception.InvalidStatusTransitionException;
 import com.triageflow.ticket_service.exception.ResourceNotFoundException;
 import com.triageflow.ticket_service.repository.TicketRepository;
 import com.triageflow.ticket_service.service.sla.SlaPolicy;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -60,10 +63,33 @@ public class TicketServiceImpl implements TicketService {
 
     @Override
     @Transactional(readOnly = true)
-    public List<TicketResponse> listActive() {
-        return ticketRepository.findAllByDeletedFalse().stream()
-                .map(TicketResponse::from)
-                .toList();
+    public Page<TicketResponse> listActive(
+            TicketStatus status,
+            TicketPriority priority,
+            CustomerTier customerTier,
+            Pageable pageable
+    ) {
+        return ticketRepository.searchActive(status, priority, customerTier, pageable)
+                .map(TicketResponse::from);
+    }
+
+    @Override
+    public TicketResponse updateStatus(Long id, TicketStatus nextStatus) {
+        Ticket ticket = ticketRepository.findByIdAndDeletedFalse(id)
+                .orElseThrow(() -> new ResourceNotFoundException("Ticket not found: " + id));
+
+        TicketStatus current = ticket.getStatus();
+        if (current == nextStatus) {
+            return TicketResponse.from(ticket);
+        }
+        if (!current.canTransitionTo(nextStatus)) {
+            throw new InvalidStatusTransitionException(
+                    "Cannot transition ticket " + id + " from " + current + " to " + nextStatus
+            );
+        }
+
+        ticket.setStatus(nextStatus);
+        return TicketResponse.from(ticketRepository.save(ticket));
     }
 
     @Override
