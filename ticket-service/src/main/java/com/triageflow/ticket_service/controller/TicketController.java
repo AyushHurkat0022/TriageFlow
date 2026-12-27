@@ -13,6 +13,7 @@ import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
 import org.springframework.data.web.PageableDefault;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
 @RestController
@@ -25,10 +26,14 @@ public class TicketController {
         this.ticketService = ticketService;
     }
 
-    @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
-    public TicketResponse createTicket(@Valid @RequestBody CreateTicketRequest request) {
-        return ticketService.create(request);
+    @PostMapping
+    public ResponseEntity<TicketResponse> createTicket(
+            @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey,
+            @Valid @RequestBody CreateTicketRequest request
+    ) {
+        TicketResponse created = ticketService.createTicket(request, idempotencyKey);
+        return ResponseEntity.status(HttpStatus.CREATED).body(created);
     }
 
     @GetMapping

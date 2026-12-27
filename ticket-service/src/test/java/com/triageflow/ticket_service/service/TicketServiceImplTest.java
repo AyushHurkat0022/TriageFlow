@@ -8,6 +8,8 @@ import com.triageflow.ticket_service.dto.CreateTicketRequest;
 import com.triageflow.ticket_service.dto.TicketResponse;
 import com.triageflow.ticket_service.exception.InvalidStatusTransitionException;
 import com.triageflow.ticket_service.exception.ResourceNotFoundException;
+import com.triageflow.ticket_service.repository.IdempotencyRecordRepository;
+import com.triageflow.ticket_service.repository.TicketAuditLogRepository;
 import com.triageflow.ticket_service.repository.TicketRepository;
 import com.triageflow.ticket_service.service.sla.EnterpriseSlaPolicy;
 import com.triageflow.ticket_service.service.sla.SlaPolicy;
@@ -23,9 +25,12 @@ import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
+import tools.jackson.databind.ObjectMapper;
 
+import java.time.Clock;
+import java.time.Instant;
 import java.time.LocalDateTime;
-import java.time.temporal.ChronoUnit;
+import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Optional;
 
@@ -39,19 +44,31 @@ import static org.mockito.Mockito.when;
 @ExtendWith(MockitoExtension.class)
 class TicketServiceImplTest {
 
-    @Mock
-    private TicketRepository ticketRepository;
+    @Mock private TicketRepository ticketRepository;
+    @Mock private TicketAuditLogRepository auditLogRepository;
+    @Mock private IdempotencyRecordRepository idempotencyRepository;
 
-    private TicketServiceImpl ticketService;
+    private Clock clock;
+    private ObjectMapper objectMapper;
+    private TicketServiceImpl service;
 
     @BeforeEach
     void setUp() {
-        SlaProperties properties = new SlaProperties(24, 4);
+        clock = Clock.fixed(Instant.parse("2026-12-26T00:00:00Z"), ZoneOffset.UTC);
+        objectMapper = new ObjectMapper();
+        SlaProperties slaProperties = new SlaProperties(24, 4);
         List<SlaPolicy> policies = List.of(
-                new StandardSlaPolicy(properties),
-                new EnterpriseSlaPolicy(properties)
+                new EnterpriseSlaPolicy(slaProperties),
+                new StandardSlaPolicy(slaProperties)
         );
-        ticketService = new TicketServiceImpl(ticketRepository, policies);
+        service = new TicketServiceImpl(
+                ticketRepository,
+                policies,
+                clock,
+                auditLogRepository,
+                idempotencyRepository,
+                objectMapper
+        );
     }
 
     @Test
@@ -63,10 +80,10 @@ class TicketServiceImplTest {
                 null
         );
 
-        LocalDateTime beforeCall = LocalDateTime.now();
+        LocalDateTime expectedBase = LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC);
         when(ticketRepository.save(any(Ticket.class))).thenAnswer(invocation -> invocation.getArgument(0));
 
-        TicketResponse response = ticketService.create(request);
+        TicketResponse response = service.create(request);
 
         ArgumentCaptor<Ticket> captor = ArgumentCaptor.forClass(Ticket.class);
         verify(ticketRepository).save(captor.capture());
@@ -75,9 +92,7 @@ class TicketServiceImplTest {
         assertThat(saved.getStatus()).isEqualTo(TicketStatus.OPEN);
         assertThat(saved.getPriority()).isEqualTo(TicketPriority.MEDIUM);
         assertThat(saved.getCustomerTier()).isEqualTo(CustomerTier.ENTERPRISE);
-
-        long hoursUntilDue = ChronoUnit.HOURS.between(beforeCall, saved.getSlaDueAt());
-        assertThat(hoursUntilDue).isBetween(3L, 4L);
+        assertThat(saved.getSlaDueAt()).isEqualTo(expectedBase.plusHours(4));
         assertThat(response.customerTier()).isEqualTo(CustomerTier.ENTERPRISE);
     }
 
@@ -90,15 +105,14 @@ class TicketServiceImplTest {
                 TicketPriority.LOW
         );
 
-        LocalDateTime beforeCall = LocalDateTime.now();
+        LocalDateTime expectedBase = LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC);
         when(ticketRepository.save(any(Ticket.class))).thenAnswer(invocation -> invocation.getArgument(0));
 
-        ticketService.create(request);
+        service.create(request);
 
         ArgumentCaptor<Ticket> captor = ArgumentCaptor.forClass(Ticket.class);
         verify(ticketRepository).save(captor.capture());
-        long hoursUntilDue = ChronoUnit.HOURS.between(beforeCall, captor.getValue().getSlaDueAt());
-        assertThat(hoursUntilDue).isBetween(23L, 24L);
+        assertThat(captor.getValue().getSlaDueAt()).isEqualTo(expectedBase.plusHours(24));
         assertThat(captor.getValue().getPriority()).isEqualTo(TicketPriority.LOW);
     }
 
@@ -116,7 +130,7 @@ class TicketServiceImplTest {
                 pageable
         )).thenReturn(new PageImpl<>(List.of(ticket), pageable, 1));
 
-        Page<TicketResponse> result = ticketService.listActive(
+        Page<TicketResponse> result = service.listActive(
                 TicketStatus.OPEN,
                 TicketPriority.HIGH,
                 CustomerTier.ENTERPRISE,
@@ -135,7 +149,7 @@ class TicketServiceImplTest {
         when(ticketRepository.findByIdAndDeletedFalse(1L)).thenReturn(Optional.of(ticket));
         when(ticketRepository.save(any(Ticket.class))).thenAnswer(invocation -> invocation.getArgument(0));
 
-        TicketResponse response = ticketService.updateStatus(1L, TicketStatus.IN_PROGRESS);
+        TicketResponse response = service.updateStatus(1L, TicketStatus.IN_PROGRESS);
 
         assertThat(response.status()).isEqualTo(TicketStatus.IN_PROGRESS);
         verify(ticketRepository).save(ticket);
@@ -148,7 +162,7 @@ class TicketServiceImplTest {
 
         when(ticketRepository.findByIdAndDeletedFalse(1L)).thenReturn(Optional.of(ticket));
 
-        TicketResponse response = ticketService.updateStatus(1L, TicketStatus.OPEN);
+        TicketResponse response = service.updateStatus(1L, TicketStatus.OPEN);
 
         assertThat(response.status()).isEqualTo(TicketStatus.OPEN);
         verify(ticketRepository, never()).save(any());
@@ -161,7 +175,7 @@ class TicketServiceImplTest {
 
         when(ticketRepository.findByIdAndDeletedFalse(1L)).thenReturn(Optional.of(ticket));
 
-        assertThatThrownBy(() -> ticketService.updateStatus(1L, TicketStatus.OPEN))
+        assertThatThrownBy(() -> service.updateStatus(1L, TicketStatus.OPEN))
                 .isInstanceOf(InvalidStatusTransitionException.class)
                 .hasMessageContaining("CLOSED")
                 .hasMessageContaining("OPEN");
@@ -173,7 +187,7 @@ class TicketServiceImplTest {
     void getById_shouldThrowWhenMissingOrSoftDeleted() {
         when(ticketRepository.findByIdAndDeletedFalse(99L)).thenReturn(Optional.empty());
 
-        assertThatThrownBy(() -> ticketService.getById(99L))
+        assertThatThrownBy(() -> service.getById(99L))
                 .isInstanceOf(ResourceNotFoundException.class)
                 .hasMessageContaining("99");
     }
@@ -184,7 +198,7 @@ class TicketServiceImplTest {
         when(ticketRepository.findByIdAndDeletedFalse(1L)).thenReturn(Optional.of(ticket));
         when(ticketRepository.save(any(Ticket.class))).thenAnswer(invocation -> invocation.getArgument(0));
 
-        ticketService.softDelete(1L);
+        service.softDelete(1L);
 
         assertThat(ticket.isDeleted()).isTrue();
         assertThat(ticket.getDeletedAt()).isNotNull();

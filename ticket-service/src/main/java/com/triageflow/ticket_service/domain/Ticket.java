@@ -23,6 +23,10 @@ public class Ticket {
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
 
+    @Version
+    @Column(nullable = false)
+    private Long version;
+
     @NotNull
     @Size(min = 10, max = 100, message = "Title should be between 10 and 100 characters.")
     @Column(nullable = false, length = 100)
