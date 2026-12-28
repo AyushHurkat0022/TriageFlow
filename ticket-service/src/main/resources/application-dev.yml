@@ -9,3 +9,9 @@ spring:
   flyway:
     enabled: true
     locations: classpath:db/migration
+
+triageflow:
+  security:
+    jwt:
+      secret: ${JWT_SECRET:ZvJo5kFQkovfN700LrT66FjFEqj/FeK2OHmMGEEbqaU=}
+      expiration-seconds: 3600

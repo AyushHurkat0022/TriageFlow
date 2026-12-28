@@ -12,6 +12,7 @@ import com.triageflow.ticket_service.service.sla.SlaPolicy;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.http.HttpStatus;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import tools.jackson.databind.ObjectMapper;
@@ -38,7 +39,14 @@ public class TicketServiceImpl implements TicketService {
     private final IdempotencyRecordRepository idempotencyRepository;
     private final ObjectMapper objectMapper;
 
-    public TicketServiceImpl(TicketRepository ticketRepository, List<SlaPolicy> policies, Clock clock, TicketAuditLogRepository auditLogRepository, IdempotencyRecordRepository idempotencyRepository, ObjectMapper objectMapper) {
+    public TicketServiceImpl(
+            TicketRepository ticketRepository,
+            List<SlaPolicy> policies,
+            Clock clock,
+            TicketAuditLogRepository auditLogRepository,
+            IdempotencyRecordRepository idempotencyRepository,
+            ObjectMapper objectMapper
+    ) {
         this.ticketRepository = ticketRepository;
         this.clock = clock;
         this.auditLogRepository = auditLogRepository;
@@ -96,7 +104,7 @@ public class TicketServiceImpl implements TicketService {
 
         auditLogRepository.save(new TicketAuditLog(
                 saved.getId(), "STATUS_CHANGED", current.name(), nextStatus.name(),
-                "system", null, now
+                currentActor(), null, now
         ));
 
         return TicketResponse.from(saved);
@@ -117,7 +125,7 @@ public class TicketServiceImpl implements TicketService {
 
         auditLogRepository.save(new TicketAuditLog(
                 ticket.getId(), "SOFT_DELETED", current.name(), current.name(),
-                "system", null, now
+                currentActor(), null, now
         ));
     }
 
@@ -155,7 +163,7 @@ public class TicketServiceImpl implements TicketService {
         Ticket saved = ticketRepository.save(ticket);
         auditLogRepository.save(new TicketAuditLog(
                 saved.getId(), "CREATED", null, saved.getStatus().name(),
-                "system", null, now
+                currentActor(), null, now
         ));
 
         TicketResponse response = TicketResponse.from(saved);
@@ -184,5 +192,16 @@ public class TicketServiceImpl implements TicketService {
         } catch (Exception ex) {
             throw new IllegalStateException("Failed to hash idempotency request payload", ex);
         }
+    }
+
+    private String currentActor() {
+        var auth = SecurityContextHolder.getContext().getAuthentication();
+        if (auth != null
+                && auth.isAuthenticated()
+                && auth.getPrincipal() instanceof String principal
+                && !"anonymousUser".equals(principal)) {
+            return principal;
+        }
+        return "system";
     }
 }
