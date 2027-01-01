@@ -1,7 +1,9 @@
 package com.triageflow.ticket_service.exception;
 
 import com.triageflow.ticket_service.dto.ApiErrorResponse;
+import com.triageflow.ticket_service.observability.CorrelationIdFilter;
 import jakarta.servlet.http.HttpServletRequest;
+import org.slf4j.MDC;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
@@ -22,8 +24,7 @@ public class GlobalExceptionHandler {
             ResourceNotFoundException ex,
             HttpServletRequest request
     ) {
-        return ResponseEntity.status(HttpStatus.NOT_FOUND)
-                .body(ApiErrorResponse.of(404, "Not Found", ex.getMessage(), request.getRequestURI()));
+        return buildResponse(HttpStatus.NOT_FOUND, "Not Found", ex.getMessage(), request);
     }
 
     @ExceptionHandler(ObjectOptimisticLockingFailureException.class)
@@ -31,13 +32,12 @@ public class GlobalExceptionHandler {
             ObjectOptimisticLockingFailureException ex,
             HttpServletRequest request
     ) {
-        return ResponseEntity.status(HttpStatus.CONFLICT)
-                .body(ApiErrorResponse.of(
-                        409,
-                        "Conflict",
-                        "Ticket was modified by another request. Retry with latest state.",
-                        request.getRequestURI()
-                ));
+        return buildResponse(
+                HttpStatus.CONFLICT,
+                "Conflict",
+                "Ticket was modified by another request. Retry with latest state.",
+                request
+        );
     }
 
     @ExceptionHandler(MethodArgumentNotValidException.class)
@@ -49,8 +49,10 @@ public class GlobalExceptionHandler {
         for (FieldError err : ex.getBindingResult().getFieldErrors()) {
             errors.putIfAbsent(err.getField(), err.getDefaultMessage());
         }
+        ApiErrorResponse body = ApiErrorResponse.validationError(request.getRequestURI(), errors);
         return ResponseEntity.badRequest()
-                .body(ApiErrorResponse.validationError(request.getRequestURI(), errors));
+                .header(CorrelationIdFilter.HEADER_NAME, currentCorrelationId())
+                .body(body);
     }
 
     @ExceptionHandler({IllegalArgumentException.class, HttpMessageNotReadableException.class})
@@ -58,8 +60,7 @@ public class GlobalExceptionHandler {
             Exception ex,
             HttpServletRequest request
     ) {
-        return ResponseEntity.badRequest()
-                .body(ApiErrorResponse.of(400, "Bad Request", ex.getMessage(), request.getRequestURI()));
+        return buildResponse(HttpStatus.BAD_REQUEST, "Bad Request", ex.getMessage(), request);
     }
 
     @ExceptionHandler(InvalidStatusTransitionException.class)
@@ -67,7 +68,28 @@ public class GlobalExceptionHandler {
             InvalidStatusTransitionException ex,
             HttpServletRequest request
     ) {
-        return ResponseEntity.status(HttpStatus.CONFLICT)
-                .body(ApiErrorResponse.of(409, "Conflict", ex.getMessage(), request.getRequestURI()));
+        return buildResponse(HttpStatus.CONFLICT, "Conflict", ex.getMessage(), request);
+    }
+
+    private ResponseEntity<ApiErrorResponse> buildResponse(
+            HttpStatus status,
+            String error,
+            String message,
+            HttpServletRequest request
+    ) {
+        ApiErrorResponse body = ApiErrorResponse.of(
+                status.value(),
+                error,
+                message,
+                request.getRequestURI()
+        );
+        return ResponseEntity.status(status)
+                .header(CorrelationIdFilter.HEADER_NAME, currentCorrelationId())
+                .body(body);
+    }
+
+    private String currentCorrelationId() {
+        String cid = MDC.get(CorrelationIdFilter.MDC_CORRELATION_ID);
+        return (cid != null && !cid.isBlank()) ? cid : "none";
     }
 }
